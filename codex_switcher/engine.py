@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import dataclasses
 import datetime
@@ -1261,7 +1262,7 @@ class CodexSwitcherEngine:
         m_base = re.search(r'base_url\s*=\s*"([^"]+)"', blk)
         base = m_base.group(1) if m_base else ""
 
-        with sqlite3.connect(self.ccsw_db) as db:
+        with contextlib.closing(sqlite3.connect(self.ccsw_db)) as db:
             rows = db.execute(
                 "SELECT id, name, settings_config FROM providers WHERE app_type='codex'"
             ).fetchall()
@@ -1597,7 +1598,7 @@ class CodexSwitcherEngine:
         hist_diff = 0
         if self.state_db.is_file():
             try:
-                with sqlite3.connect(self.state_db) as conn:
+                with contextlib.closing(sqlite3.connect(self.state_db)) as conn:
                     row = conn.execute("SELECT COUNT(*) FROM threads;").fetchone()
                     cur_total = int(row[0]) if row else 0
                     if opts.history:
@@ -1692,7 +1693,9 @@ class CodexSwitcherEngine:
             if self.auth_path.is_file():
                 shutil.copy2(self.auth_path, bk_dir / "auth.json.before")
             if hist_needs and self.state_db.is_file():
-                with sqlite3.connect(self.state_db) as src, sqlite3.connect(bk_dir / "state_5.sqlite.before") as dst:
+                with contextlib.closing(sqlite3.connect(self.state_db)) as src, contextlib.closing(
+                    sqlite3.connect(bk_dir / "state_5.sqlite.before")
+                ) as dst:
                     src.backup(dst)
                 self._ok(f"已备份 config/auth/state 库 → {self._display_path(bk_dir)}")
             else:
@@ -1785,7 +1788,7 @@ class CodexSwitcherEngine:
             else:
                 self._emit(f"  ↻ 迁移 {hist_diff} 条历史标签…")
                 try:
-                    with sqlite3.connect(self.state_db) as conn:
+                    with contextlib.closing(sqlite3.connect(self.state_db)) as conn:
                         conn.execute(
                             "UPDATE threads SET model_provider = ? WHERE model_provider <> ?;",
                             (provider_id, provider_id),

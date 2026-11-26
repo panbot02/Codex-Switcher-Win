@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -107,7 +108,7 @@ class EngineTests(unittest.TestCase):
     def test_switch_to_relay_preserves_chatgpt_auth_and_migrates_history(self) -> None:
         # Prepare sqlite state_5.sqlite + session jsonl
         db_path = self.codex_dir / "state_5.sqlite"
-        with sqlite3.connect(db_path) as conn:
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("CREATE TABLE threads (id TEXT, model_provider TEXT)")
             conn.execute("INSERT INTO threads VALUES ('t1', 'openai'), ('t2', 'custom')")
             conn.commit()
@@ -143,7 +144,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(cur_auth["auth_mode"], "chatgpt")
 
         # Verify sqlite & jsonl migrated
-        with sqlite3.connect(db_path) as conn:
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
             providers = [r[0] for r in conn.execute("SELECT model_provider FROM threads").fetchall()]
         self.assertEqual(providers, ["main", "main"])
         self.assertIn('"model_provider":"main"', sess_file.read_text(encoding="utf-8"))
@@ -181,7 +182,7 @@ class EngineTests(unittest.TestCase):
 
     def test_ccswitch_sync(self) -> None:
         self.ccsw_dir.mkdir(parents=True)
-        with sqlite3.connect(self.ccsw_dir / "cc-switch.db") as db:
+        with contextlib.closing(sqlite3.connect(self.ccsw_dir / "cc-switch.db")) as db:
             db.execute(
                 "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, is_current INTEGER, settings_config TEXT)"
             )
@@ -193,7 +194,7 @@ class EngineTests(unittest.TestCase):
 
         rc = self.engine.run("relay-a", SwitchOptions(verify=False, ccswitch=True))
         self.assertEqual(rc, 0)
-        with sqlite3.connect(self.ccsw_dir / "cc-switch.db") as db:
+        with contextlib.closing(sqlite3.connect(self.ccsw_dir / "cc-switch.db")) as db:
             is_cur = db.execute("SELECT is_current FROM providers WHERE id='p-relay'").fetchone()[0]
         self.assertEqual(is_cur, 1)
         settings = json.loads((self.ccsw_dir / "settings.json").read_text(encoding="utf-8"))
