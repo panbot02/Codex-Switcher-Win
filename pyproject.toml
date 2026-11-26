@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-switcher-win"
+version = "1.0.0"
+description = "Windows GUI & CLI tool to switch Codex official account and API relays without splitting chat history."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
+[project.scripts]
+codex-switch = "codex_switcher.cli:main"
+codex-switcher-gui = "codex_switcher.gui:main"
