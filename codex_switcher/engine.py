@@ -245,6 +245,167 @@ class CodexSwitcherEngine:
             return {}
         return json.loads(self.prov_json.read_text(encoding="utf-8"))
 
+    def save_providers_config(self, data: dict) -> None:
+        self.prov_json.parent.mkdir(parents=True, exist_ok=True)
+        self.prov_json.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        _safe_chmod_600(self.prov_json)
+
+    @staticmethod
+    def _sort_models(models: list[str]) -> list[str]:
+        seen: set[str] = set()
+        unique: list[str] = []
+        for m in models:
+            m = m.strip()
+            if m and m not in seen:
+                seen.add(m)
+                unique.append(m)
+
+        def rank(m: str) -> tuple[int, str]:
+            low = m.lower()
+            if "codex" in low:
+                return (0, low)
+            if low.startswith("gpt-6") or low.startswith("gpt-5"):
+                return (1, low)
+            if low.startswith("gpt-4") or low.startswith("o3") or low.startswith("o4"):
+                return (2, low)
+            if low.startswith("gpt-"):
+                return (3, low)
+            return (4, low)
+
+        return sorted(unique, key=rank)
+
+    def fetch_models_for_provider(
+        self,
+        base_url: str,
+        api_key: str,
+        *,
+        proxy: str = "",
+        timeout: float = 15.0,
+    ) -> list[str]:
+        """Fetch available model IDs from an OpenAI-compatible relay endpoint."""
+        base = (base_url or "").strip().rstrip("/")
+        if not base:
+            raise ValueError("该通道未配置 baseUrl")
+        if not api_key or api_key == "sk-REPLACE_ME":
+            raise ValueError("该通道未配置有效的 apiKey")
+
+        if base.endswith("/v1"):
+            urls = [f"{base}/models"]
+        else:
+            urls = [f"{base}/v1/models", f"{base}/models"]
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+            "User-Agent": "codex-switcher-win/1.1",
+        }
+        proxies = ["", proxy] if proxy else [""]
+
+        last_err = ""
+        for url in urls:
+            for px in proxies:
+                code, raw, err = self._http_request(
+                    url, method="GET", headers=headers, proxy=px, timeout=timeout
+                )
+                if code == 200:
+                    try:
+                        payload = json.loads(raw)
+                    except Exception as e:
+                        last_err = f"返回非 JSON：{e}"
+                        continue
+                    items: list[str] = []
+                    if isinstance(payload, dict):
+                        seq = payload.get("data")
+                        if not isinstance(seq, list):
+                            seq = payload.get("models")
+                        if isinstance(seq, list):
+                            for item in seq:
+                                if isinstance(item, str):
+                                    items.append(item)
+                                elif isinstance(item, dict):
+                                    mid = item.get("id") or item.get("slug") or item.get("name")
+                                    if isinstance(mid, str):
+                                        items.append(mid)
+                    elif isinstance(payload, list):
+                        for item in payload:
+                            if isinstance(item, str):
+                                items.append(item)
+                            elif isinstance(item, dict) and isinstance(item.get("id"), str):
+                                items.append(item["id"])
+                    models = self._sort_models(items)
+                    if models:
+                        return models
+                    last_err = f"{url} 返回了空模型列表"
+                elif code != 0:
+                    last_err = f"{url} 返回 HTTP {code}"
+                    break  # endpoint reachable; no need to retry with proxy for 4xx/5xx
+                else:
+                    last_err = err or f"无法连接 {url}"
+        raise RuntimeError(last_err or "获取模型列表失败")
+
+    def update_provider_model(self, provider_id: str, model: str) -> bool:
+        """Update a provider's model field inside providers.json."""
+        data = self.load_providers_config()
+        updated = False
+        for p in data.get("providers", []):
+            if p.get("id") == provider_id:
+                p["model"] = model
+                updated = True
+                break
+        if updated:
+            self.save_providers_config(data)
+        return updated
+
+    def fetch_and_save_models(
+        self, provider_id: Optional[str] = None
+    ) -> dict[str, tuple[list[str], str]]:
+        """Fetch models via baseUrl + apiKey and auto-fill providers.json.
+
+        Returns {provider_id: (models_list, selected_model)}.
+        """
+        data = self.load_providers_config()
+        if not data:
+            raise FileNotFoundError(f"找不到 {self.prov_json}")
+        proxy = os.environ.get("CODEX_SWITCH_PROXY") or data.get("proxy", "") or ""
+        providers = data.get("providers", [])
+        targets = (
+            [p for p in providers if p.get("id") == provider_id]
+            if provider_id
+            else [p for p in providers if p.get("mode", "apikey") != "chatgpt"]
+        )
+        if provider_id and not targets:
+            raise ValueError(f"providers.json 里没有 id 为 '{provider_id}' 的通道")
+
+        results: dict[str, tuple[list[str], str]] = {}
+        changed = False
+        for p in targets:
+            pid = p.get("id", "")
+            base_url = p.get("baseUrl", "")
+            api_key = p.get("apiKey", "")
+            if not provider_id and (not base_url or not api_key or api_key == "sk-REPLACE_ME"):
+                self._skip(f"{p.get('name', pid)}：未配置有效 baseUrl/apiKey，已跳过")
+                continue
+            self._emit(f"▶ 正在获取「{p.get('name', pid)}」的可用模型（{base_url}）…")
+            models = self.fetch_models_for_provider(base_url, api_key, proxy=proxy)
+            cur_model = p.get("model", "")
+            if cur_model and cur_model in models:
+                selected = cur_model
+                self._ok(f"获取到 {len(models)} 个模型，当前模型 {selected} 有效（保留不变）")
+            else:
+                selected = models[0]
+                p["model"] = selected
+                changed = True
+                self._ok(f"获取到 {len(models)} 个模型，已自动写入 model = {selected}")
+            results[pid] = (models, selected)
+
+        if changed:
+            self.save_providers_config(data)
+            self._ok(f"已更新配置文件：{self._display_path(self.prov_json)}")
+        return results
+
     def list_providers(self, include_magpie: bool = True) -> tuple[str, list[ProviderInfo]]:
         data = self.load_providers_config()
         provider_id = data.get("providerId") or "main"
@@ -412,7 +573,7 @@ class CodexSwitcherEngine:
 
     def _restart_app_windows(self, cfg_data: dict, t0: float) -> None:
         app_path = os.environ.get("CODEX_APP") or cfg_data.get("appPath") or ""
-        proc_names = cfg_data.get("appProcessNames") or ["ChatGPT.exe", "Codex.exe"]
+        proc_names = cfg_data.get("appProcessNames") or ["Codex.exe", "ChatGPT.exe"]
         if isinstance(proc_names, str):
             proc_names = [proc_names]
 
@@ -421,11 +582,11 @@ class CodexSwitcherEngine:
             if exe_name and exe_name not in proc_names:
                 proc_names = [exe_name] + list(proc_names)
 
-        # 1. Check which processes are running and terminate them
+        # 1. Check which processes are running and terminate full process trees (/T)
         running = [name for name in proc_names if self._win_process_running(name)]
         for name in running:
             subprocess.run(
-                ["taskkill", "/IM", name],
+                ["taskkill", "/T", "/IM", name],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=NO_WINDOW_FLAGS,
@@ -440,12 +601,12 @@ class CodexSwitcherEngine:
             for name in running:
                 if self._win_process_running(name):
                     subprocess.run(
-                        ["taskkill", "/F", "/IM", name],
+                        ["taskkill", "/F", "/T", "/IM", name],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         creationflags=NO_WINDOW_FLAGS,
                     )
-            time.sleep(0.4)
+            time.sleep(0.5)
 
         # 2. Launch target app
         launch_exe = self._find_windows_app_exe(app_path)
@@ -517,8 +678,10 @@ class CodexSwitcherEngine:
 
     def _find_windows_store_aumid(self) -> Optional[str]:
         ps = (
-            "Get-StartApps | Where-Object { $_.Name -match 'ChatGPT|Codex' } "
-            "| Select-Object -First 1 -ExpandProperty AppID"
+            "$apps = Get-StartApps; "
+            "$hit = $apps | Where-Object { $_.Name -match '^Codex' -or $_.AppID -match 'Codex' } | Select-Object -First 1; "
+            "if (-not $hit) { $hit = $apps | Where-Object { $_.Name -match 'ChatGPT' } | Select-Object -First 1 }; "
+            "if ($hit) { $hit.AppID }"
         )
         try:
             res = subprocess.run(

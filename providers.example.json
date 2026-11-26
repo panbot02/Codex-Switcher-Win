@@ -3,7 +3,7 @@
   "officialBaseUrl": "https://chatgpt.com/backend-api/codex",
   "proxy": "http://127.0.0.1:7897",
   "appPath": "",
-  "appProcessNames": ["ChatGPT.exe", "Codex.exe"],
+  "appProcessNames": ["Codex.exe", "ChatGPT.exe"],
 
   "providers": [
     {

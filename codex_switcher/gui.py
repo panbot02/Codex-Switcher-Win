@@ -67,6 +67,9 @@ class ProviderCard(tk.Frame):
         busy: bool,
         on_click,
         font_family: str,
+        fetched_models: Optional[list[str]] = None,
+        on_fetch_models=None,
+        on_select_model=None,
     ) -> None:
         bg = BG_CARD_ACTIVE if active else BG_CARD
         border = BORDER_ACTIVE if active else BORDER_DEFAULT
@@ -108,6 +111,7 @@ class ProviderCard(tk.Frame):
         )
         title.pack(fill=tk.X)
 
+        clickable_widgets: list[tk.Widget] = [self, inner, dot, mid, title]
         if provider.desc:
             desc = tk.Label(
                 mid,
@@ -116,35 +120,68 @@ class ProviderCard(tk.Frame):
                 bg=bg,
                 font=(font_family, 8),
                 anchor="w",
-                wraplength=320,
+                wraplength=250,
                 justify=tk.LEFT,
             )
             desc.pack(fill=tk.X, pady=(2, 0))
+            clickable_widgets.append(desc)
 
-        # Right model badge
-        if provider.model:
-            model_lbl = tk.Label(
-                inner,
-                text=provider.model,
-                fg=ACCENT if active else TEXT_MUTED,
-                bg=bg,
+        # Right model area (combobox + fetch button for API relays; badge for official/magpie)
+        is_relay = provider.mode not in ("chatgpt", "magpie")
+        if is_relay and on_fetch_models is not None and on_select_model is not None:
+            right = tk.Frame(inner, bg=bg)
+            right.pack(side=tk.RIGHT, padx=(6, 0))
+
+            choices = list(fetched_models or [])
+            if provider.model and provider.model not in choices:
+                choices.insert(0, provider.model)
+
+            model_var = tk.StringVar(value=provider.model)
+            combo = ttk.Combobox(
+                right,
+                textvariable=model_var,
+                values=choices,
+                width=17,
+                state="disabled" if busy else "readonly",
                 font=(font_family, 8),
-                padx=6,
             )
-            model_lbl.pack(side=tk.RIGHT)
+            combo.pack(side=tk.LEFT, padx=(0, 4))
+            combo.bind(
+                "<<ComboboxSelected>>",
+                lambda _e, p=provider, v=model_var: on_select_model(p, v.get()),
+            )
 
-        self._widgets = [self, inner, dot, mid, title]
-        for child in inner.winfo_children() + mid.winfo_children():
-            if child not in self._widgets:
-                self._widgets.append(child)
+            btn_fetch = ttk.Button(
+                right,
+                text="获取",
+                width=5,
+                style="Mini.TButton",
+                state=tk.DISABLED if busy else tk.NORMAL,
+                command=lambda p=provider: on_fetch_models(p),
+            )
+            btn_fetch.pack(side=tk.LEFT)
+            self._bg_widgets = clickable_widgets + [right]
+        else:
+            if provider.model:
+                model_lbl = tk.Label(
+                    inner,
+                    text=provider.model,
+                    fg=ACCENT if active else TEXT_MUTED,
+                    bg=bg,
+                    font=(font_family, 8),
+                    padx=6,
+                )
+                model_lbl.pack(side=tk.RIGHT)
+                clickable_widgets.append(model_lbl)
+            self._bg_widgets = clickable_widgets
 
-        for w in self._widgets:
+        for w in clickable_widgets:
             w.bind("<Button-1>", self._handle_click)
             w.bind("<Enter>", self._on_enter)
             w.bind("<Leave>", self._on_leave)
 
     def _set_bg(self, color: str) -> None:
-        for w in self._widgets:
+        for w in self._bg_widgets:
             try:
                 w.configure(bg=color)
             except tk.TclError:
@@ -174,6 +211,7 @@ class CodexSwitcherApp:
         self.engine = CodexSwitcherEngine(on_log=self._enqueue_log)
         self._log_queue: queue.Queue[str] = queue.Queue()
         self._providers: list[ProviderInfo] = []
+        self._fetched_models: dict[str, list[str]] = {}
         self._current_id: Optional[str] = None
         self._busy = False
         self._refreshing_route = False
@@ -194,8 +232,8 @@ class CodexSwitcherApp:
     def _setup_window(self) -> None:
         self.root.title(f"Codex Switcher v{__version__}")
         self.root.configure(bg=BG_WINDOW)
-        self.root.geometry("540x680")
-        self.root.minsize(480, 560)
+        self.root.geometry("600x700")
+        self.root.minsize(540, 560)
 
         style = ttk.Style(self.root)
         try:
@@ -207,6 +245,7 @@ class CodexSwitcherApp:
             pass
         style.configure("TCheckbutton", background=BG_WINDOW, foreground=TEXT_PRIMARY, font=(self.font_family, 9))
         style.configure("Action.TButton", font=(self.font_family, 9), padding=(8, 4))
+        style.configure("Mini.TButton", font=(self.font_family, 8), padding=(4, 2))
 
     def _build_ui(self) -> None:
         container = tk.Frame(self.root, bg=BG_WINDOW, padx=16, pady=14)
@@ -230,6 +269,11 @@ class CodexSwitcherApp:
 
         btn_cfg = ttk.Button(header, text="配置", style="Action.TButton", command=self.open_config)
         btn_cfg.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.btn_fetch_all = ttk.Button(
+            header, text="拉取模型", style="Action.TButton", command=lambda: self.fetch_models(None)
+        )
+        self.btn_fetch_all.pack(side=tk.RIGHT, padx=(6, 0))
 
         btn_refresh = ttk.Button(header, text="刷新", style="Action.TButton", command=self.load_all)
         btn_refresh.pack(side=tk.RIGHT)
@@ -408,6 +452,9 @@ class CodexSwitcherApp:
                 busy=self._busy,
                 on_click=self.switch_to,
                 font_family=self.font_family,
+                fetched_models=self._fetched_models.get(p.id),
+                on_fetch_models=self.fetch_models,
+                on_select_model=self.select_provider_model,
             )
             card.pack(fill=tk.X, pady=4)
 
@@ -447,6 +494,57 @@ class CodexSwitcherApp:
         )
         self._run_engine_task(provider.id, opts)
 
+    def fetch_models(self, provider: Optional[ProviderInfo]) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self._render_provider_cards()
+        self.btn_fetch_all.configure(state=tk.DISABLED)
+        self.btn_magpie_off.configure(state=tk.DISABLED)
+        self.progress_frame.pack(fill=tk.X, pady=(2, 6))
+        self.progress_bar.start(12)
+
+        target_id = provider.id if provider else None
+
+        def worker() -> None:
+            try:
+                results = self.engine.fetch_and_save_models(target_id)
+                self.root.after(0, lambda: self._on_fetch_models_done(results, None))
+            except Exception as e:
+                err_msg = str(e)
+                self.root.after(0, lambda: self._on_fetch_models_done({}, err_msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_fetch_models_done(
+        self, results: dict[str, tuple[list[str], str]], error: Optional[str]
+    ) -> None:
+        self.progress_bar.stop()
+        self.progress_frame.pack_forget()
+        self._busy = False
+        self.btn_fetch_all.configure(state=tk.NORMAL)
+        self.btn_magpie_off.configure(state=tk.NORMAL)
+        if error:
+            self._append_log(f"  ❌ 获取模型失败：{error}\n")
+        else:
+            for pid, (models, _selected) in results.items():
+                self._fetched_models[pid] = models
+            if not results:
+                self._append_log("  ℹ️ 没有可拉取的通道（请先在「配置」中填写中继 baseUrl 和 apiKey）。\n")
+        self.load_all()
+
+    def select_provider_model(self, provider: ProviderInfo, model: str) -> None:
+        if not model or model == provider.model:
+            return
+        try:
+            if self.engine.update_provider_model(provider.id, model):
+                self._append_log(
+                    f"  ✅ 已将「{provider.name}」的模型更新为 {model} 并写入 providers.json\n"
+                )
+                self.load_all()
+        except Exception as e:
+            self._append_log(f"  ❌ 保存模型失败：{e}\n")
+
     def run_magpie_off(self) -> None:
         if self._busy:
             return
@@ -460,6 +558,7 @@ class CodexSwitcherApp:
         self._busy = True
         self.clear_log()
         self._render_provider_cards()
+        self.btn_fetch_all.configure(state=tk.DISABLED)
         self.btn_magpie_off.configure(state=tk.DISABLED)
         self.progress_frame.pack(fill=tk.X, pady=(2, 6))
         self.progress_bar.start(12)
@@ -479,6 +578,7 @@ class CodexSwitcherApp:
         self.progress_frame.pack_forget()
         self._append_log(f"\n──────── 退出码 {rc} ────────\n")
         self._busy = False
+        self.btn_fetch_all.configure(state=tk.NORMAL)
         self.btn_magpie_off.configure(state=tk.NORMAL)
         self.load_all()
 

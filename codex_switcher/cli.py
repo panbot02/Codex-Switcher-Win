@@ -15,7 +15,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "target",
-        help="通道 ID（见 ~/.codex-switcher/providers.json），或 magpie / magpie-status / magpie-off",
+        help="通道 ID（见 ~/.codex-switcher/providers.json），或 magpie / magpie-status / magpie-off / fetch-models",
+    )
+    parser.add_argument(
+        "extra",
+        nargs="?",
+        default=None,
+        help="附加参数（例如 fetch-models <provider-id> 指定单个通道）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只显示将要做的改动，不写入任何文件")
     parser.add_argument("--no-history", action="store_true", help="跳过会话历史标签统一")
@@ -48,6 +54,13 @@ def main(argv: list[str] | None = None) -> int:
         legacy_ids=args.legacy_ids,
     )
     engine = CodexSwitcherEngine()
+    if args.target == "fetch-models":
+        try:
+            engine.fetch_and_save_models(args.extra)
+            return 0
+        except Exception as e:
+            print(f"❌ 获取模型失败：{e}", file=sys.stderr)
+            return 1
     return engine.run(args.target, opts)
 
 

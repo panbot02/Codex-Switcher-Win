@@ -11,6 +11,7 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from codex_switcher.cli import build_parser
 from codex_switcher.engine import (
@@ -247,6 +248,53 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(args.restart)
         self.assertTrue(args.no_verify)
         self.assertTrue(args.dry_run)
+
+    def test_fetch_and_save_models_from_relay(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        def fake_http(url, *, method="GET", headers=None, data=None, proxy="", timeout=20.0):
+            calls.append((url, headers or {}))
+            if url == "https://relay.example.com/v1/models":
+                payload = json.dumps(
+                    {
+                        "data": [
+                            {"id": "claude-3-7-sonnet"},
+                            {"id": "gpt-5.3-codex"},
+                            {"id": "gpt-5.2"},
+                        ]
+                    }
+                )
+                return 200, payload, ""
+            return 404, "", "Not Found"
+
+        # Point relay-a to baseUrl without /v1 suffix to test auto /v1/models
+        cfg = self.engine.load_providers_config()
+        for p in cfg["providers"]:
+            if p["id"] == "relay-a":
+                p["baseUrl"] = "https://relay.example.com"
+                p["model"] = "nonexistent-old-model"
+        self.engine.save_providers_config(cfg)
+
+        with mock.patch.object(self.engine, "_http_request", side_effect=fake_http):
+            results = self.engine.fetch_and_save_models("relay-a")
+
+        self.assertIn("relay-a", results)
+        models, selected = results["relay-a"]
+        self.assertEqual(models[0], "gpt-5.3-codex")
+        self.assertEqual(selected, "gpt-5.3-codex")
+        self.assertEqual(calls[0][0], "https://relay.example.com/v1/models")
+        self.assertEqual(calls[0][1].get("Authorization"), "Bearer sk-1234567890abcdef")
+
+        # Verify providers.json was auto-updated
+        saved = self.engine.load_providers_config()
+        relay = next(p for p in saved["providers"] if p["id"] == "relay-a")
+        self.assertEqual(relay["model"], "gpt-5.3-codex")
+
+        # Verify manual model selection also persists
+        self.assertTrue(self.engine.update_provider_model("relay-a", "gpt-5.2"))
+        saved2 = self.engine.load_providers_config()
+        relay2 = next(p for p in saved2["providers"] if p["id"] == "relay-a")
+        self.assertEqual(relay2["model"], "gpt-5.2")
 
 
 if __name__ == "__main__":

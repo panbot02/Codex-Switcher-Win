@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-switcher-win"
-version = "1.0.0"
+version = "1.1.0"
 description = "Windows GUI & CLI tool to switch Codex official account and API relays without splitting chat history."
 readme = "README.md"
 requires-python = ">=3.11"
